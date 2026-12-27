@@ -10,7 +10,7 @@
 
   const DRAFT_KEY = "h5-admin-draft";
   const GH_KEY = "h5-admin-gh";
-  const DEFAULT_DATA = JSON.parse(JSON.stringify(window.SITE_DATA || { profile: {}, videos: [], decks: [] }));
+  const DEFAULT_DATA = JSON.parse(JSON.stringify(window.SITE_DATA || { site: {}, columns: [], items: [] }));
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
@@ -24,8 +24,15 @@
     try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
   }
 
-  let state = loadJSON(DRAFT_KEY) || clone(DEFAULT_DATA);
+  const savedDraft = loadJSON(DRAFT_KEY);
+  let state = (savedDraft && Array.isArray(savedDraft.items) && Array.isArray(savedDraft.columns))
+    ? savedDraft : clone(DEFAULT_DATA);
   let gh = loadJSON(GH_KEY) || { owner: "", repo: "", branch: "main", path: "assets/js/data.js" };
+  let activeColumn = (state.columns && state.columns[0] && state.columns[0].key) || "renwu";
+
+  const columns = () => (state.columns && state.columns.length ? state.columns : DEFAULT_DATA.columns || []);
+  const colName = (key) => { const c = columns().find((x) => x.key === key); return c ? c.name : key; };
+  const itemsOf = (key) => (state.items || []).filter((it) => it.column === key);
 
   function status(msg, pillState) {
     $("statusBar").textContent = msg;
@@ -50,13 +57,20 @@
   function buildDataJs(obj) {
     const header = [
       "/**",
-      " * 全站内容配置 —— 由 admin.html 自动生成，也可直接手动编辑。",
-      " * 视频 src：assets/video/xxx.mp4 或 https:// 直链；embed：B站/腾讯视频 iframe 地址。",
-      " * PPT type：pdf（推荐，放 assets/ppt/）、link（在线文档）、slides（images 图片数组）。",
+      " * 红声无界数字平台 · 全站内容配置（由 admin.html 后台生成）",
+      " * 存储策略：视频投 B 站只存 bvid；封面存 assets/img/cover/；PDF 存 assets/ppt/（可换 R2 外链）",
+      " * 封面 cover：16:9、≤2MB；简介 intro：100 字以内",
+      " * 课件 deck：传播专栏的 PDF 路径或在线文档链接；故事本 script：演绎专栏 PDF 路径",
       " */",
       ""
     ].join("\n");
     return header + "window.SITE_DATA = " + JSON.stringify(obj, null, 2) + ";\n";
+  }
+
+  // 从 BV 号、B 站视频页链接或嵌入代码中提取纯 BV 号
+  function extractBvid(raw) {
+    const m = String(raw || "").match(/BV[0-9A-Za-z]{10}/);
+    return m ? m[0] : "";
   }
 
   function encodeBase64Utf8(str) {
@@ -75,98 +89,90 @@
     return new TextDecoder().decode(bytes);
   }
 
-  /* ===== 表单渲染 ===== */
-  function setByPath(obj, path, value) {
-    const parts = path.split(".");
-    let cur = obj;
-    for (let i = 0; i < parts.length - 1; i++) {
-      if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") cur[parts[i]] = {};
-      cur = cur[parts[i]];
-    }
-    cur[parts[parts.length - 1]] = value;
-  }
-  function getByPath(obj, path) {
-    return path.split(".").reduce((o, k) => (o && o[k] != null ? o[k] : ""), obj);
-  }
-
-  function fillProfile() {
-    const p = state.profile || {};
-    document.querySelectorAll("[data-profile]").forEach((el) => {
-      const path = el.dataset.profile;
-      if (path === "tags") {
-        el.value = Array.isArray(p.tags) ? p.tags.join("，") : "";
-      } else {
-        el.value = getByPath(p, path);
-      }
-    });
-    const extra = Object.entries(p.contact || {}).find(([k]) => !["email", "github"].includes(k));
-    if (extra) {
-      const labelEl = document.querySelector('[data-profile="contact.extraLabel"]');
-      const urlEl = document.querySelector('[data-profile="contact.extraUrl"]');
-      if (labelEl && urlEl) { labelEl.value = extra[0]; urlEl.value = extra[1]; }
-    }
-  }
-
+  /* ===== 表单字段定义 ===== */
+  const BASE_FIELDS = [
+    ["title", "标题（必填）", "text", true],
+    ["cover", "封面图路径（必填，16:9 ≤2MB）", "text", true],
+    ["intro", "文字简介（必填，100 字以内）", "textarea", true]
+  ];
   const VIDEO_FIELDS = [
-    ["title", "标题", "text"], ["category", "分类", "text"], ["date", "日期", "text"],
-    ["duration", "时长", "text"], ["desc", "简介", "textarea"], ["cover", "封面路径", "text"],
-    ["src", "MP4 路径 / 直链", "text"], ["embed", "平台嵌入 iframe 链接", "text"]
+    ["bvid", "B 站 BV 号或视频链接（必填，自动提取 BV 号）", "text", true],
+    ["embed", "嵌入地址覆盖（可选，一般留空）", "text", false],
+    ["duration", "时长（如 05:00 / 10:00）", "text", false],
+    ["date", "发布日期", "text", false]
   ];
-  const DECK_FIELDS = [
-    ["title", "标题", "text"], ["type", "展示方式", "select"], ["date", "日期", "text"],
-    ["pages", "页数", "number"], ["desc", "简介", "textarea"], ["src", "PDF / 在线文档地址", "text"],
-    ["images", "图片路径（slides 模式，逗号分隔）", "text"], ["download", "下载地址（可选）", "text"]
-  ];
+  const FIELDS = {
+    renwu: BASE_FIELDS.concat(VIDEO_FIELDS),
+    gushi: BASE_FIELDS.concat(VIDEO_FIELDS),
+    chuanbo: BASE_FIELDS.concat([
+      ["bvid", "B 站 BV 号或视频链接（必填，自动提取 BV 号）", "text", true],
+      ["embed", "嵌入地址覆盖（可选，一般留空）", "text", false],
+      ["duration", "时长（建议 10:00）", "text", false],
+      ["deckType", "课件类型", "select", false],
+      ["deck", "PPT / PDF 路径（必填，assets/ppt/ 或外链）", "text", true],
+      ["deckDownload", "课件下载地址覆盖（可选）", "text", false],
+      ["date", "发布日期", "text", false]
+    ]),
+    yanyi: BASE_FIELDS.concat([
+      ["script", "故事本 PDF 路径（必填，约 20000 字）", "text", true],
+      ["date", "发布日期", "text", false],
+      ["download", "故事本下载地址覆盖（可选）", "text", false]
+    ])
+  };
 
-  function fieldHTML(prefix, index, key, label, type, value) {
-    const attr = `data-${prefix}field="${key}" data-index="${index}"`;
+  const PLACEHOLDERS = {
+    bvid: "BV1xx411c7mD 或 https://www.bilibili.com/video/BV...",
+    cover: "assets/img/cover/xxx.jpg",
+    deck: "assets/ppt/xxx.pdf",
+    script: "assets/ppt/xxx.pdf"
+  };
+
+  function fieldHTML(key, label, type, value, required) {
+    const attr = `data-ifield="${key}"`;
     let control;
     if (type === "textarea") {
-      control = `<textarea ${attr} rows="2">${esc(value)}</textarea>`;
+      control = `<textarea ${attr} rows="2" maxlength="100" placeholder="100 字以内">${esc(value)}</textarea>`;
     } else if (type === "select") {
-      const opts = [["pdf", "PDF 嵌入（推荐）"], ["link", "在线文档链接"], ["slides", "图片逐页翻页"]];
+      const opts = [["pdf", "PDF 文件（推荐）"], ["link", "在线文档链接"]];
       control = `<select ${attr}>${opts.map(([v, t]) =>
         `<option value="${v}" ${v === value ? "selected" : ""}>${t}</option>`).join("")}</select>`;
     } else {
-      control = `<input ${attr} type="${type}" value="${esc(value)}">`;
+      const ph = PLACEHOLDERS[key] ? ` placeholder="${esc(PLACEHOLDERS[key])}"` : "";
+      control = `<input ${attr} type="text" value="${esc(value)}"${ph}>`;
     }
-    return `<label class="field"><span>${esc(label)}</span>${control}</label>`;
+    return `<label class="field"><span>${esc(label)}${required ? ' <span class="required-mark">*</span>' : ""}</span>${control}</label>`;
   }
 
-  function renderEditors() {
-    const videos = state.videos || [];
-    $("videoEditor").innerHTML = videos.length ? videos.map((v, i) => `
-      <div class="editor-card" data-vindex="${i}">
-        <div class="editor-card-head">
-          <span class="editor-card-title">视频 ${String(i + 1).padStart(2, "0")} · ${esc(v.title || "未命名")}</span>
-          <div class="editor-card-tools">
-            <button class="mini-btn" type="button" data-action="v-up" data-index="${i}">↑</button>
-            <button class="mini-btn" type="button" data-action="v-down" data-index="${i}">↓</button>
-            <button class="mini-btn danger" type="button" data-action="v-del" data-index="${i}">删除</button>
-          </div>
-        </div>
-        <div class="form-grid">${VIDEO_FIELDS.map(([k, l, t]) => fieldHTML("v", i, k, l, t, v[k] || "")).join("")}</div>
-      </div>`).join("") : '<div class="editor-empty">还没有视频，点右上角「+ 添加视频」</div>';
+  function renderTabs() {
+    $("columnTabs").innerHTML = columns().map((c) => {
+      const n = itemsOf(c.key).length;
+      return `<button class="tab-btn${c.key === activeColumn ? " active" : ""}" type="button" data-tab="${esc(c.key)}" role="tab" aria-selected="${c.key === activeColumn}">【${esc(c.name)}】${n} 期</button>`;
+    }).join("");
+  }
 
-    const decks = state.decks || [];
-    $("deckEditor").innerHTML = decks.length ? decks.map((d, i) => `
-      <div class="editor-card" data-dindex="${i}">
+  function renderItems() {
+    const list = itemsOf(activeColumn);
+    const fields = FIELDS[activeColumn] || BASE_FIELDS;
+    $("itemEditor").innerHTML = list.length ? list.map((it, i) => `
+      <div class="editor-card" data-item-id="${esc(it.id)}">
         <div class="editor-card-head">
-          <span class="editor-card-title">PPT ${String(i + 1).padStart(2, "0")} · ${esc(d.title || "未命名")}</span>
+          <span class="editor-card-title">【${esc(colName(activeColumn))}】第 ${String(i + 1).padStart(2, "0")} 期 · ${esc(it.title || "未命名")}</span>
           <div class="editor-card-tools">
-            <button class="mini-btn" type="button" data-action="d-up" data-index="${i}">↑</button>
-            <button class="mini-btn" type="button" data-action="d-down" data-index="${i}">↓</button>
-            <button class="mini-btn danger" type="button" data-action="d-del" data-index="${i}">删除</button>
+            <button class="mini-btn" type="button" data-action="up" data-id="${esc(it.id)}">↑</button>
+            <button class="mini-btn" type="button" data-action="down" data-id="${esc(it.id)}">↓</button>
+            <button class="mini-btn danger" type="button" data-action="del" data-id="${esc(it.id)}">删除</button>
           </div>
         </div>
-        <div class="form-grid">${DECK_FIELDS.map(([k, l, t]) =>
-          fieldHTML("d", i, k, l, t, k === "images" && Array.isArray(d.images) ? d.images.join("，") : (d[k] || ""))).join("")}</div>
-      </div>`).join("") : '<div class="editor-empty">还没有 PPT，点右上角「+ 添加 PPT」</div>';
+        <div class="form-grid">${fields.map(([k, l, t, req]) => fieldHTML(k, l, t, it[k] || "", req)).join("")}</div>
+      </div>`).join("")
+      : `<div class="editor-empty">【${esc(colName(activeColumn))}】暂无内容，点右上角「+ 添加本期内容」</div>`;
   }
 
   function fillAll() {
-    fillProfile();
-    renderEditors();
+    const s = state.site || {};
+    document.querySelectorAll("[data-site]").forEach((el) => { el.value = s[el.dataset.site] || ""; });
+    renderTabs();
+    renderItems();
     $("ghOwner").value = gh.owner || "";
     $("ghRepo").value = gh.repo || "";
     $("ghBranch").value = gh.branch || "main";
@@ -174,48 +180,47 @@
     $("ghToken").value = gh.token || "";
   }
 
-  /* ===== 从表单收集数据 ===== */
+  /* ===== 从表单收集数据 & 必填校验 ===== */
   function collectForm() {
     const out = clone(state);
-    out.profile = Object.assign({}, out.profile);
-    document.querySelectorAll("[data-profile]").forEach((el) => {
-      const path = el.dataset.profile;
-      if (path === "tags") {
-        out.profile.tags = el.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      } else {
-        setByPath(out.profile, path, el.value.trim());
+    out.site = Object.assign({}, out.site);
+    document.querySelectorAll("[data-site]").forEach((el) => { out.site[el.dataset.site] = el.value.trim(); });
+
+    const map = {};
+    (state.items || []).forEach((it) => { map[it.id] = it; });
+    document.querySelectorAll("[data-item-id]").forEach((card) => {
+      const id = card.dataset.itemId;
+      const target = Object.assign({}, map[id] || {});
+      card.querySelectorAll("[data-ifield]").forEach((el) => { target[el.dataset.ifield] = el.value.trim(); });
+      if (Object.prototype.hasOwnProperty.call(target, "bvid")) {
+        const b = extractBvid(target.bvid);
+        if (b) target.bvid = b;
       }
+      map[id] = target;
     });
-    const label = (out.profile.contact && out.profile.contact.extraLabel) || "";
-    const url = (out.profile.contact && out.profile.contact.extraUrl) || "";
-    if (out.profile.contact) {
-      delete out.profile.contact.extraLabel;
-      delete out.profile.contact.extraUrl;
-      if (label && url) out.profile.contact[label] = url;
-    }
-
-    const videos = [];
-    document.querySelectorAll("[data-vindex]").forEach((card) => {
-      const v = {};
-      card.querySelectorAll("[data-vfield]").forEach((el) => { v[el.dataset.vfield] = el.value.trim(); });
-      videos.push(v);
-    });
-    out.videos = videos;
-
-    const decks = [];
-    document.querySelectorAll("[data-dindex]").forEach((card) => {
-      const d = {};
-      card.querySelectorAll("[data-dfield]").forEach((el) => {
-        const key = el.dataset.dfield;
-        const val = el.value.trim();
-        if (key === "pages") d.pages = val ? Number(val) : undefined;
-        else if (key === "images") d.images = val.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-        else d[key] = val;
-      });
-      decks.push(d);
-    });
-    out.decks = decks;
+    out.items = (state.items || []).map((it) => map[it.id] || it);
     return out;
+  }
+
+  function validate() {
+    const s = collectForm();
+    const missing = [];
+    ["title", "fullName", "logo", "background", "footer"].forEach((k) => {
+      if (!(s.site || {})[k]) missing.push("平台设置：" + k);
+    });
+    (s.items || []).forEach((it, i) => {
+      const label = `【${colName(it.column)}】${it.title || `第 ${i + 1} 期`}`;
+      if (!it.title) missing.push(label + "：标题");
+      if (!it.cover) missing.push(label + "：封面图");
+      if (!it.intro) missing.push(label + "：文字简介");
+      else if (it.intro.length > 100) missing.push(label + "：简介超过 100 字");
+      if (["renwu", "gushi", "chuanbo"].includes(it.column) && !extractBvid(it.bvid) && !it.video && !it.embed) {
+        missing.push(label + "：B 站 BV 号");
+      }
+      if (it.column === "chuanbo" && !it.deck) missing.push(label + "：课件 PPT/PDF");
+      if (it.column === "yanyi" && !it.script) missing.push(label + "：故事本 PDF");
+    });
+    return missing;
   }
 
   function persistDraft() {
@@ -269,8 +274,7 @@
       const res = await fetch(url, { headers: ghHeaders(cfg, false) });
       if (!res.ok) throw new Error(ghApiError(res));
       const json = await res.json();
-      const parsed = parseDataJs(decodeBase64Utf8(json.content));
-      state = parsed;
+      state = parseDataJs(decodeBase64Utf8(json.content));
       saveJSON(DRAFT_KEY, state);
       fillAll();
       status("读取成功，已载入 GitHub 上的最新配置", "ok");
@@ -283,6 +287,11 @@
     const cfg = ghConfig();
     if (!cfg.owner || !cfg.repo || !cfg.token) {
       status("请先填写用户名、仓库名和 Token", "err");
+      return;
+    }
+    const missing = validate();
+    if (missing.length) {
+      status(`必填项未填全（${missing.length} 处），例如：${missing.slice(0, 2).join("；")}`, "err");
       return;
     }
     persistDraft();
@@ -298,19 +307,11 @@
       } else if (getRes.status !== 404) {
         throw new Error(ghApiError(getRes));
       }
-      const body = {
-        message: "update site content via admin page",
-        content: content,
-        branch: cfg.branch
-      };
+      const body = { message: "update hongsz content via admin page", content, branch: cfg.branch };
       if (sha) body.sha = sha;
-      const putRes = await fetch(base, {
-        method: "PUT",
-        headers: ghHeaders(cfg, true),
-        body: JSON.stringify(body)
-      });
+      const putRes = await fetch(base, { method: "PUT", headers: ghHeaders(cfg, true), body: JSON.stringify(body) });
       if (!putRes.ok) throw new Error(ghApiError(putRes));
-      status("已提交到 GitHub！Cloudflare Pages 约 1 分钟后自动更新前端页面", "ok");
+      status("已提交到 GitHub！Cloudflare 约 1 分钟后自动更新前端页面", "ok");
     } catch (err) {
       status("保存失败：" + err.message, "err");
     }
@@ -318,6 +319,11 @@
 
   /* ===== 导入 / 导出 ===== */
   function exportFile() {
+    const missing = validate();
+    if (missing.length) {
+      status(`必填项未填全（${missing.length} 处），例如：${missing.slice(0, 2).join("；")}`, "err");
+      return;
+    }
     persistDraft();
     const blob = new Blob([buildDataJs(state)], { type: "text/javascript;charset=utf-8" });
     const a = document.createElement("a");
@@ -331,45 +337,58 @@
   /* ===== 事件绑定 ===== */
   function bindEvents() {
     document.addEventListener("input", (e) => {
-      if (e.target.matches("[data-profile], [data-vfield], [data-dfield]")) persistDraft();
+      if (e.target.matches("[data-site], [data-ifield]")) persistDraft();
     });
     document.addEventListener("change", (e) => {
-      if (e.target.matches("[data-profile], [data-vfield], [data-dfield]")) persistDraft();
+      if (e.target.matches("[data-site], [data-ifield]")) persistDraft();
       if (e.target.id === "ghOwner" || e.target.id === "ghRepo") ghConfig();
     });
 
-    function move(list, from, to) {
-      if (to < 0 || to >= list.length) return;
-      const [item] = list.splice(from, 1);
-      list.splice(to, 0, item);
-    }
-    document.addEventListener("click", (e) => {
+    $("columnTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-tab]");
+      if (!btn) return;
+      persistDraft();
+      activeColumn = btn.dataset.tab;
+      renderTabs();
+      renderItems();
+    });
+
+    $("itemEditor").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
       persistDraft();
-      const i = Number(btn.dataset.index);
-      const action = btn.dataset.action;
-      if (action === "v-del") state.videos.splice(i, 1);
-      else if (action === "v-up") move(state.videos, i, i - 1);
-      else if (action === "v-down") move(state.videos, i, i + 1);
-      else if (action === "d-del") state.decks.splice(i, 1);
-      else if (action === "d-up") move(state.decks, i, i - 1);
-      else if (action === "d-down") move(state.decks, i, i + 1);
+      const id = btn.dataset.id;
+      const idx = state.items.findIndex((it) => it.id === id);
+      if (idx < 0) return;
+      const inColumn = state.items.map((it, i) => it.column === activeColumn ? i : -1).filter((i) => i >= 0);
+      const pos = inColumn.indexOf(idx);
+      if (btn.dataset.action === "del") state.items.splice(idx, 1);
+      else if (btn.dataset.action === "up" && pos > 0) {
+        const a = inColumn[pos - 1], b = inColumn[pos];
+        [state.items[a], state.items[b]] = [state.items[b], state.items[a]];
+      } else if (btn.dataset.action === "down" && pos < inColumn.length - 1) {
+        const a = inColumn[pos], b = inColumn[pos + 1];
+        [state.items[a], state.items[b]] = [state.items[b], state.items[a]];
+      }
       saveJSON(DRAFT_KEY, state);
-      renderEditors();
+      renderTabs();
+      renderItems();
     });
 
-    $("btnAddVideo").addEventListener("click", () => {
+    $("btnAddItem").addEventListener("click", () => {
       persistDraft();
-      state.videos.push({ title: "新视频作品", desc: "", category: "", date: "", duration: "", cover: "", src: "", embed: "" });
+      const prefixes = { renwu: "rw", gushi: "gs", chuanbo: "cb", yanyi: "yy" };
+      const id = `${prefixes[activeColumn] || "it"}-${Date.now().toString(36)}`;
+      const item = { id, column: activeColumn, title: "", cover: "", intro: "", date: "" };
+      if (["renwu", "gushi", "chuanbo"].includes(activeColumn)) {
+        Object.assign(item, { bvid: "", embed: "", duration: activeColumn === "chuanbo" ? "10:00" : "05:00" });
+      }
+      if (activeColumn === "chuanbo") Object.assign(item, { deckType: "pdf", deck: "", deckDownload: "" });
+      if (activeColumn === "yanyi") item.script = "";
+      state.items.push(item);
       saveJSON(DRAFT_KEY, state);
-      renderEditors();
-    });
-    $("btnAddDeck").addEventListener("click", () => {
-      persistDraft();
-      state.decks.push({ title: "新演示文稿", desc: "", type: "pdf", date: "", pages: 0, src: "", download: "", cover: "", images: [] });
-      saveJSON(DRAFT_KEY, state);
-      renderEditors();
+      renderTabs();
+      renderItems();
     });
 
     $("btnLoad").addEventListener("click", loadFromGithub);
@@ -401,18 +420,6 @@
       fillAll();
       status("已恢复初始示例内容");
     });
-
-    $("themeBtn").addEventListener("click", () => {
-      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      localStorage.setItem("h5-theme", next);
-      document.querySelector('meta[name="theme-color"]').setAttribute("content", next === "dark" ? "#111317" : "#f6f4f0");
-    });
-  }
-
-  function initTheme() {
-    const saved = localStorage.getItem("h5-theme");
-    if (saved === "dark" || saved === "light") document.documentElement.dataset.theme = saved;
   }
 
   function initAuth() {
@@ -443,7 +450,6 @@
     });
   }
 
-  initTheme();
   fillAll();
   bindEvents();
   initAuth();

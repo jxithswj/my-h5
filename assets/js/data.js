@@ -1,85 +1,131 @@
 /**
- * 全站内容配置 —— 只需要改这一个文件，就能换成你自己的内容。
+ * 红声无界数字平台 · 全站内容配置
+ * 由 admin.html 后台自动生成，也可直接手动编辑。
  *
- * 视频 src 支持两种写法：
- *   1) 站内文件：assets/video/你的视频.mp4（把 mp4 放进 assets/video/ 目录）
- *   2) 外链视频：https://.../video.mp4
- *   3) 平台嵌入：填入 embed（如 B站 iframe 的 //player.bilibili.com/player.html?bvid=...）
- *      此时可留空 src，页面会自动用 iframe 播放。
+ * 存储策略（参照《红色文化作品展示平台 H5 完整解决方案》）：
+ *   网页 = 目录（只存文字记录）；B 站 = 片库（视频一律投 B 站，存 BV 号）；
+ *   Cloudflare / 本地 = 文档柜（PDF 走相对路径 assets/ppt/，将来可换 R2 公开链接）；
+ *   母版视频 = 本地硬盘 + 网盘，不上传到网页仓库。
  *
- * PPT 支持三种展示方式（type）：
- *   - "pdf"    ：把 .pptx 另存为 .pdf 放进 assets/ppt/，src 填相对路径（推荐，手机电脑都能看）
- *   - "link"   ：在线 PPT 链接（腾讯文档 / 石墨 / 飞书等），src 填分享链接
- *   - "slides" ：导出为逐页图片放进 assets/ppt/，images 填图片路径数组，可左右翻页
+ * 字段说明（所有展示内容均为必填项）：
+ *   site      平台名称、Logo、背景图、落款
+ *   columns   四个固定专栏：renwu 人物 / gushi 故事 / chuanbo 传播 / yanyi 演绎
+ *   items     全部内容条目，用 column 字段归属专栏
+ *     cover   封面图路径（assets/img/cover/xxx.jpg，16:9、≤2MB，或 https://）
+ *     intro   文字简介，100 字以内；列表页自动截取前 20 字
+ *     bvid    B 站视频 BV 号（只填 BV 开头那串，如 BV1xx411c7mD；也可粘贴视频页链接，后台会自动提取）
+ *     embed   可选：平台嵌入 iframe 覆盖地址（一般留空，留空则按 bvid 自动生成 B 站播放器）
+ *     deck    【传播】专栏的 PPT/PDF：assets/ppt/xxx.pdf 或在线文档链接
+ *     deckType【传播】专栏课件类型：pdf / link
+ *     script  【演绎】专栏的故事本 PDF 路径（约 20000 字）
+ *     download 可选：单独指定课件/故事本下载地址，留空则使用 deck / script
  */
 window.SITE_DATA = {
-  profile: {
-    name: "你的名字",
-    brand: "个人作品集",
-    eyebrow: "PORTFOLIO · 个人主页",
-    tagline: "把故事讲清楚，把作品做扎实。",
-    bio: "这里集中展示我的视频作品与演示文稿。点击即可在线观看、翻阅与下载。",
-    avatar: "", // 例：assets/img/avatar.jpg，留空则显示渐变封面
-    caption: "VIDEO & DECKS",
-    tags: ["短片创作", "内容策划", "视觉表达"],
-    aboutBio: "在这里写一段 2—4 句的自我介绍：你做什么、擅长什么、做过哪些类型的作品。",
-    contact: {
-      email: "you@example.com",
-      github: "https://github.com/yourname",
-      // 可继续添加，如 bilibili / zhihu / weibo
-    }
+  site: {
+    title: "红声无界",
+    fullName: "红声无界数字平台",
+    logo: "assets/img/logo.png",
+    background: "assets/img/monument.png",
+    footer: "江西科技学院 · 声音艺术界文化传播协会"
   },
 
-  videos: [
-    {
-      title: "示例视频作品 01",
-      desc: "在这里写作品的简短介绍：讲了一件什么事、你在其中负责什么。",
-      category: "短片",
-      date: "2026.10",
-      duration: "05:20",
-      cover: "", // 例：assets/video/cover-01.jpg
-      src: "",   // 例：assets/video/demo-01.mp4
-      embed: ""  // 例：https://player.bilibili.com/player.html?bvid=BVxxxx&high_quality=1
-    },
-    {
-      title: "示例视频作品 02",
-      desc: "第二个作品简介。列表中的卡片可随意增删，顺序即展示顺序。",
-      category: "记录",
-      date: "2026.08",
-      duration: "03:45",
-      cover: "",
-      src: "",
-      embed: ""
-    }
+  columns: [
+    { key: "renwu", name: "人物", subtitle: "以人见史 · 5 分钟人物短片", desc: "走近亲历者，用五分钟记住一张面孔。" },
+    { key: "gushi", name: "故事", subtitle: "以事见史 · 10 分钟纪录短片", desc: "重回历史现场，把一段往事讲完整。" },
+    { key: "chuanbo", name: "传播", subtitle: "教学课程 · 视频与课件", desc: "课程视频配合课件，让红色故事走进课堂。" },
+    { key: "yanyi", name: "演绎", subtitle: "演绎故事本 · PDF 全文", desc: "可供排演的故事本，点击阅读完整文本。" }
   ],
 
-  decks: [
+  items: [
     {
-      title: "示例演示文稿 01",
-      desc: "项目策划 / 汇报材料简介。推荐把 PPT 另存为 PDF 上传，浏览体验最稳定。",
-      type: "pdf",
-      date: "2026.11",
-      pages: 12,
+      id: "rw-01",
+      column: "renwu",
+      title: "示例人物 01 · 一位讲述者",
       cover: "",
-      src: "", // 例：assets/ppt/demo-01.pdf
-      download: "" // 可选：单独指定下载文件地址，留空则用 src
+      intro: "在这里填写 100 字以内的文字简介，介绍本期人物是谁、为什么值得被记住。列表页会自动截取前 20 个字显示。",
+      bvid: "",
+      embed: "",
+      duration: "05:00",
+      date: "2026.10"
     },
     {
-      title: "示例演示文稿 02（在线文档）",
-      desc: "也可以直接嵌入腾讯文档等在线 PPT 的分享链接。",
-      type: "link",
-      date: "2026.09",
-      pages: 8,
-      src: "" // 例：https://docs.qq.com/slide/xxxxxxxx
+      id: "rw-02",
+      column: "renwu",
+      title: "示例人物 02 · 一件旧物",
+      cover: "",
+      intro: "第二期人物简介。视频投稿至 B 站后在后台填 BV 号，网页即可嵌入播放；封面放 assets/img/cover/。",
+      bvid: "",
+      embed: "",
+      duration: "05:00",
+      date: "2026.09"
+    },
+    {
+      id: "gs-01",
+      column: "gushi",
+      title: "示例故事 01 · 那段路",
+      cover: "",
+      intro: "约 10 分钟的纪录短片简介，100 字以内。讲述一段完整的历史往事与它今天的意义。",
+      bvid: "",
+      embed: "",
+      duration: "10:00",
+      date: "2026.10"
+    },
+    {
+      id: "gs-02",
+      column: "gushi",
+      title: "示例故事 02 · 一封信",
+      cover: "",
+      intro: "第二期故事简介。瀑布流列表按发布时间排列，点封面或标题进入内容页。",
+      bvid: "",
+      embed: "",
+      duration: "10:00",
+      date: "2026.08"
+    },
+    {
+      id: "cb-01",
+      column: "chuanbo",
+      title: "示例课程 01 · 如何讲好红色故事",
+      cover: "",
+      intro: "约 10 分钟教学视频，配套 PPT 或 PDF 课件，适合社团培训与课堂分享使用。",
+      bvid: "",
+      embed: "",
+      duration: "10:00",
+      deckType: "pdf",
+      deck: "",
+      deckDownload: "",
+      date: "2026.11"
+    },
+    {
+      id: "cb-02",
+      column: "chuanbo",
+      title: "示例课程 02 · 镜头里的历史",
+      cover: "",
+      intro: "第二期课程简介。视频与课件均支持下载，游客也可观看与分享。",
+      bvid: "",
+      embed: "",
+      duration: "10:00",
+      deckType: "pdf",
+      deck: "",
+      deckDownload: "",
+      date: "2026.09"
+    },
+    {
+      id: "yy-01",
+      column: "yanyi",
+      title: "示例故事本 01 · 灯光下的约定",
+      cover: "",
+      intro: "可供排演的演绎故事本，约 20000 字 PDF 格式。点击进入详情页阅读全文，仅支持故事本下载。",
+      script: "",
+      date: "2026.10"
+    },
+    {
+      id: "yy-02",
+      column: "yanyi",
+      title: "示例故事本 02 · 归队",
+      cover: "",
+      intro: "第二部演绎故事本简介。演绎专栏不提供微信转发，可评论、回复与删除评论。",
+      script: "",
+      date: "2026.07"
     }
-    // 图片逐页模式示例：
-    // {
-    //   title: "示例演示文稿 03（图片翻页）",
-    //   desc: "把每页 PPT 导出成图片，适合不想转 PDF 的情况。",
-    //   type: "slides",
-    //   date: "2026.09",
-    //   pages: 3,
-    //   images: ["assets/ppt/s1.png", "assets/ppt/s2.png", "assets/ppt/s3.png"]
-    // }
   ]
 };

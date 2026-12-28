@@ -8,6 +8,18 @@
   };
   const SESSION_KEY = "h5-admin-auth";
 
+  // ===== GitHub 仓库固定配置（只填写 Token，其余默认） =====
+  const GH_DEFAULT = {
+    owner: "jxithswj",
+    repo: "my-h5",
+    branch: "main",
+    path: "assets/js/data.js"
+  };
+  const UPLOAD_LIMITS = {
+    image: 2 * 1024 * 1024,   // 封面图/Logo/背景 ≤2MB（超出自动压缩到 800px）
+    pdf: 25 * 1024 * 1024     // 课件/故事本 PDF ≤25MB
+  };
+
   const DRAFT_KEY = "h5-admin-draft";
   const GH_KEY = "h5-admin-gh";
   const DEFAULT_DATA = JSON.parse(JSON.stringify(window.SITE_DATA || { site: {}, columns: [], items: [] }));
@@ -27,7 +39,7 @@
   const savedDraft = loadJSON(DRAFT_KEY);
   let state = (savedDraft && Array.isArray(savedDraft.items) && Array.isArray(savedDraft.columns))
     ? savedDraft : clone(DEFAULT_DATA);
-  let gh = loadJSON(GH_KEY) || { owner: "", repo: "", branch: "main", path: "assets/js/data.js" };
+  let gh = Object.assign({}, GH_DEFAULT, loadJSON(GH_KEY) || {});
   let activeColumn = (state.columns && state.columns[0] && state.columns[0].key) || "renwu";
 
   const columns = () => (state.columns && state.columns.length ? state.columns : DEFAULT_DATA.columns || []);
@@ -58,7 +70,9 @@
     const header = [
       "/**",
       " * 红声无界数字平台 · 全站内容配置（由 admin.html 后台生成）",
-      " * 存储策略：视频投 B 站只存 bvid；封面存 assets/img/cover/；PDF 存 assets/ppt/（可换 R2 外链）",
+      " * 视频：只填 B 站 BV 号或视频链接（后台自动提取 BV 号），站内 iframe 播放",
+      " * 图片：assets/img/cover/、assets/img/（后台可直接上传）；课件/故事本 PDF：assets/ppt/",
+      " * 评论：Cloudflare D1 数据库，通过 /api/comments 读写",
       " * 封面 cover：16:9、≤2MB；简介 intro：100 字以内",
       " * 课件 deck：传播专栏的 PDF 路径或在线文档链接；故事本 script：演绎专栏 PDF 路径",
       " */",
@@ -89,15 +103,23 @@
     return new TextDecoder().decode(bytes);
   }
 
-  /* ===== 表单字段定义 ===== */
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+      reader.onerror = () => reject(new Error("读取文件失败"));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  /* ===== 表单字段定义（第 5 项为上传类型） ===== */
   const BASE_FIELDS = [
     ["title", "标题（必填）", "text", true],
-    ["cover", "封面图路径（必填，16:9 ≤2MB）", "text", true],
+    ["cover", "封面图路径（必填，16:9 ≤2MB）", "text", true, "image"],
     ["intro", "文字简介（必填，100 字以内）", "textarea", true]
   ];
   const VIDEO_FIELDS = [
     ["bvid", "B 站 BV 号或视频链接（必填，自动提取 BV 号）", "text", true],
-    ["embed", "嵌入地址覆盖（可选，一般留空）", "text", false],
     ["duration", "时长（如 05:00 / 10:00）", "text", false],
     ["date", "发布日期", "text", false]
   ];
@@ -106,28 +128,28 @@
     gushi: BASE_FIELDS.concat(VIDEO_FIELDS),
     chuanbo: BASE_FIELDS.concat([
       ["bvid", "B 站 BV 号或视频链接（必填，自动提取 BV 号）", "text", true],
-      ["embed", "嵌入地址覆盖（可选，一般留空）", "text", false],
       ["duration", "时长（建议 10:00）", "text", false],
       ["deckType", "课件类型", "select", false],
-      ["deck", "PPT / PDF 路径（必填，assets/ppt/ 或外链）", "text", true],
+      ["deck", "PPT / PDF 路径（必填，assets/ppt/ 或点右侧上传）", "text", true, "pdf"],
       ["deckDownload", "课件下载地址覆盖（可选）", "text", false],
       ["date", "发布日期", "text", false]
     ]),
     yanyi: BASE_FIELDS.concat([
-      ["script", "故事本 PDF 路径（必填，约 20000 字）", "text", true],
+      ["script", "故事本 PDF 路径（必填，约 20000 字）", "text", true, "pdf"],
       ["date", "发布日期", "text", false],
       ["download", "故事本下载地址覆盖（可选）", "text", false]
     ])
   };
 
   const PLACEHOLDERS = {
+    cover: "assets/img/cover/xxx.jpg（或点右侧上传）",
     bvid: "BV1xx411c7mD 或 https://www.bilibili.com/video/BV...",
-    cover: "assets/img/cover/xxx.jpg",
-    deck: "assets/ppt/xxx.pdf",
-    script: "assets/ppt/xxx.pdf"
+    deck: "assets/ppt/xxx.pdf（或点右侧上传）",
+    script: "assets/ppt/xxx.pdf（或点右侧上传）"
   };
+  const ACCEPT = { image: "image/*", pdf: "application/pdf,.pdf" };
 
-  function fieldHTML(key, label, type, value, required) {
+  function fieldHTML(key, label, type, value, required, uploadKind, itemId) {
     const attr = `data-ifield="${key}"`;
     let control;
     if (type === "textarea") {
@@ -140,7 +162,41 @@
       const ph = PLACEHOLDERS[key] ? ` placeholder="${esc(PLACEHOLDERS[key])}"` : "";
       control = `<input ${attr} type="text" value="${esc(value)}"${ph}>`;
     }
+    if (uploadKind) {
+      control = `<div class="field-upload">${control}
+        <button class="upload-btn" type="button" data-upload="${key}" data-upload-kind="${uploadKind}" data-item="${esc(itemId)}">↑ 上传</button>
+        <input type="file" accept="${ACCEPT[uploadKind]}" hidden data-upload-input="${key}" data-upload-kind="${uploadKind}" data-item="${esc(itemId)}">
+      </div>`;
+    }
     return `<label class="field"><span>${esc(label)}${required ? ' <span class="required-mark">*</span>' : ""}</span>${control}</label>`;
+  }
+
+  // 给平台设置里的 Logo / 背景图也加上直接上传按钮
+  function decorateSiteUploads() {
+    ["logo", "background"].forEach((key) => {
+      const input = document.querySelector(`[data-site="${key}"]`);
+      if (!input || input.closest(".field-upload")) return;
+      const wrap = document.createElement("div");
+      wrap.className = "field-upload";
+      input.parentNode.insertBefore(wrap, input);
+      wrap.appendChild(input);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "upload-btn";
+      btn.textContent = "↑ 上传";
+      btn.dataset.upload = key;
+      btn.dataset.uploadKind = "image";
+      btn.dataset.siteUpload = key;
+      wrap.appendChild(btn);
+      const fi = document.createElement("input");
+      fi.type = "file";
+      fi.accept = "image/*";
+      fi.hidden = true;
+      fi.dataset.uploadInput = key;
+      fi.dataset.uploadKind = "image";
+      fi.dataset.siteUpload = key;
+      wrap.appendChild(fi);
+    });
   }
 
   function renderTabs() {
@@ -163,20 +219,21 @@
             <button class="mini-btn danger" type="button" data-action="del" data-id="${esc(it.id)}">删除</button>
           </div>
         </div>
-        <div class="form-grid">${fields.map(([k, l, t, req]) => fieldHTML(k, l, t, it[k] || "", req)).join("")}</div>
+        <div class="form-grid">${fields.map(([k, l, t, req, kind]) => fieldHTML(k, l, t, it[k] || "", req, kind, it.id)).join("")}</div>
       </div>`).join("")
-      : `<div class="editor-empty">【${esc(colName(activeColumn))}】暂无内容，点右上角「+ 添加本期内容」</div>`;
+      : `<div class="editor-empty">【${esc(colName(activeColumn))}】暂无内容，点右上角「+ 添加本期内容」手动新增</div>`;
   }
 
   function fillAll() {
     const s = state.site || {};
     document.querySelectorAll("[data-site]").forEach((el) => { el.value = s[el.dataset.site] || ""; });
+    decorateSiteUploads();
     renderTabs();
     renderItems();
-    $("ghOwner").value = gh.owner || "";
-    $("ghRepo").value = gh.repo || "";
-    $("ghBranch").value = gh.branch || "main";
-    $("ghPath").value = gh.path || "assets/js/data.js";
+    $("ghOwner").value = GH_DEFAULT.owner;
+    $("ghRepo").value = GH_DEFAULT.repo;
+    $("ghBranch").value = GH_DEFAULT.branch;
+    $("ghPath").value = GH_DEFAULT.path;
     $("ghToken").value = gh.token || "";
   }
 
@@ -214,8 +271,8 @@
       if (!it.cover) missing.push(label + "：封面图");
       if (!it.intro) missing.push(label + "：文字简介");
       else if (it.intro.length > 100) missing.push(label + "：简介超过 100 字");
-      if (["renwu", "gushi", "chuanbo"].includes(it.column) && !extractBvid(it.bvid) && !it.video && !it.embed) {
-        missing.push(label + "：B 站 BV 号");
+      if (["renwu", "gushi", "chuanbo"].includes(it.column) && !extractBvid(it.bvid)) {
+        missing.push(label + "：B 站 BV 号或视频链接");
       }
       if (it.column === "chuanbo" && !it.deck) missing.push(label + "：课件 PPT/PDF");
       if (it.column === "yanyi" && !it.script) missing.push(label + "：故事本 PDF");
@@ -231,16 +288,10 @@
 
   /* ===== GitHub API ===== */
   function ghConfig() {
-    const cfg = {
-      owner: $("ghOwner").value.trim(),
-      repo: $("ghRepo").value.trim(),
-      branch: $("ghBranch").value.trim() || "main",
-      path: $("ghPath").value.trim() || "assets/js/data.js",
-      token: $("ghToken").value.trim()
-    };
+    const cfg = Object.assign({}, GH_DEFAULT, { token: $("ghToken").value.trim() });
     gh = Object.assign({}, cfg);
     if ($("ghRemember").checked) saveJSON(GH_KEY, gh);
-    else saveJSON(GH_KEY, { owner: cfg.owner, repo: cfg.repo, branch: cfg.branch, path: cfg.path });
+    else saveJSON(GH_KEY, Object.assign({}, GH_DEFAULT));
     return cfg;
   }
 
@@ -262,10 +313,68 @@
     return "GitHub 返回错误 " + res.status;
   }
 
+  /* ===== 本地文件直传到 GitHub 仓库 ===== */
+  async function compressImage(file) {
+    if (file.size <= UPLOAD_LIMITS.image) {
+      return { blob: file, ext: (file.name.split(".").pop() || "jpg").toLowerCase() };
+    }
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 800 / bitmap.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    return { blob, ext: "jpg" };
+  }
+
+  async function uploadAsset(file, kind, itemId, siteKey, targetInput) {
+    const cfg = ghConfig();
+    if (!cfg.token) {
+      status("请先在上方填入 Personal Access Token，再上传文件", "err");
+      return;
+    }
+    const labels = { image: "图片", pdf: "PDF" };
+    if (kind === "pdf" && file.size > UPLOAD_LIMITS.pdf) {
+      status(`PDF 超过 25MB（当前 ${(file.size / 1048576).toFixed(1)}MB），请先在电脑上压缩`, "err");
+      return;
+    }
+    status(`正在上传${labels[kind]}「${file.name}」到 GitHub ...`);
+    try {
+      let blob = file, ext = (file.name.split(".").pop() || "bin").toLowerCase();
+      if (kind === "image") {
+        const r = await compressImage(file);
+        blob = r.blob; ext = r.ext;
+      }
+      if (blob.size > UPLOAD_LIMITS[kind]) {
+        status(`${labels[kind]}压缩后仍超过上限，请缩小文件后重试`, "err");
+        return;
+      }
+      const safeId = String(itemId || siteKey || "site").replace(/[^a-zA-Z0-9_-]/g, "");
+      const filename = `${safeId}-${Date.now().toString(36)}.${ext}`;
+      const folder = kind === "image" ? (siteKey ? "assets/img" : "assets/img/cover") : "assets/ppt";
+      const repoPath = `${folder}/${filename}`;
+      const apiPath = repoPath.split("/").map(encodeURIComponent).join("/");
+      const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${apiPath}`;
+      const body = {
+        message: `upload ${labels[kind]} via admin: ${filename}`,
+        content: await blobToBase64(blob),
+        branch: cfg.branch
+      };
+      const res = await fetch(base, { method: "PUT", headers: ghHeaders(cfg, true), body: JSON.stringify(body) });
+      if (!res.ok) throw new Error(ghApiError(res));
+      targetInput.value = repoPath;
+      persistDraft();
+      status(`已上传 ${repoPath}，Cloudflare 约 1 分钟后生效`, "ok");
+    } catch (err) {
+      status("上传失败：" + err.message, "err");
+    }
+  }
+
   async function loadFromGithub() {
     const cfg = ghConfig();
-    if (!cfg.owner || !cfg.repo || !cfg.token) {
-      status("请先填写用户名、仓库名和 Token", "err");
+    if (!cfg.token) {
+      status("请先填写 Personal Access Token", "err");
       return;
     }
     status("正在从 GitHub 读取 data.js ...");
@@ -285,8 +394,8 @@
 
   async function saveToGithub() {
     const cfg = ghConfig();
-    if (!cfg.owner || !cfg.repo || !cfg.token) {
-      status("请先填写用户名、仓库名和 Token", "err");
+    if (!cfg.token) {
+      status("请先填写 Personal Access Token", "err");
       return;
     }
     const missing = validate();
@@ -341,7 +450,25 @@
     });
     document.addEventListener("change", (e) => {
       if (e.target.matches("[data-site], [data-ifield]")) persistDraft();
-      if (e.target.id === "ghOwner" || e.target.id === "ghRepo") ghConfig();
+      if (e.target.matches("[data-upload-input]")) {
+        const file = e.target.files && e.target.files[0];
+        const key = e.target.dataset.uploadInput;
+        const kind = e.target.dataset.uploadKind;
+        const itemId = e.target.dataset.item;
+        const siteKey = e.target.dataset.siteUpload;
+        const card = e.target.closest("[data-item-id]");
+        const target = siteKey ? document.querySelector(`[data-site="${key}"]`)
+          : (card && card.querySelector(`[data-ifield="${key}"]`));
+        if (file && target) uploadAsset(file, kind, itemId, siteKey, target);
+        e.target.value = "";
+      }
+    });
+    document.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-upload]");
+      if (!btn) return;
+      const wrap = btn.closest(".field-upload");
+      const fi = wrap && wrap.querySelector("[data-upload-input]");
+      if (fi) fi.click();
     });
 
     $("columnTabs").addEventListener("click", (e) => {
@@ -381,7 +508,7 @@
       const id = `${prefixes[activeColumn] || "it"}-${Date.now().toString(36)}`;
       const item = { id, column: activeColumn, title: "", cover: "", intro: "", date: "" };
       if (["renwu", "gushi", "chuanbo"].includes(activeColumn)) {
-        Object.assign(item, { bvid: "", embed: "", duration: activeColumn === "chuanbo" ? "10:00" : "05:00" });
+        Object.assign(item, { bvid: "", duration: activeColumn === "chuanbo" ? "10:00" : "05:00" });
       }
       if (activeColumn === "chuanbo") Object.assign(item, { deckType: "pdf", deck: "", deckDownload: "" });
       if (activeColumn === "yanyi") item.script = "";
@@ -414,11 +541,11 @@
       e.target.value = "";
     });
     $("btnReset").addEventListener("click", () => {
-      if (!confirm("确定恢复为初始示例内容？当前草稿会被清空。")) return;
+      if (!confirm("确定恢复为默认空配置？当前草稿会被清空。")) return;
       state = clone(DEFAULT_DATA);
       saveJSON(DRAFT_KEY, state);
       fillAll();
-      status("已恢复初始示例内容");
+      status("已恢复默认配置（内容为空，点「+ 添加本期内容」开始新增）");
     });
   }
 
@@ -453,5 +580,5 @@
   fillAll();
   bindEvents();
   initAuth();
-  status("就绪 · 修改会自动存为本机草稿");
+  status("就绪 · 仓库配置已默认填好，只需填写 Token");
 })();

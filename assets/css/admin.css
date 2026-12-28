@@ -39,6 +39,15 @@
 }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); }
 .field textarea { resize: vertical; }
+.field input[readonly] { background: var(--bg-alt); color: var(--text-2); cursor: default; }
+.field-upload { display: flex; align-items: stretch; gap: 6px; }
+.field-upload input { flex: 1; min-width: 0; }
+.upload-btn {
+  flex: none; padding: 0 12px; border-radius: 9px; border: 1px solid var(--accent);
+  background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 12px;
+  font-weight: 700; cursor: pointer; white-space: nowrap;
+}
+.upload-btn:hover { background: var(--accent); color: #fff; }
 #ghPanel .field-full { margin-top: 14px; }
 #ghPanel .form-grid + .field-full { margin-top: 14px; }
 

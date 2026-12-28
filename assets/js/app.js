@@ -21,12 +21,12 @@
   const coverStyle = (cover) => cover ? `style="background-image:url('${esc(cover)}')"` : "";
   const isWeChat = () => /MicroMessenger/i.test(navigator.userAgent || "");
 
-  // 从 BV 号、B 站视频页链接或嵌入代码中提取纯 BV 号
+  // 从 BV 号或 B 站视频页链接中提取纯 BV 号
   function parseBvid(raw) {
     const m = String(raw || "").match(/BV[0-9A-Za-z]{10}/);
     return m ? m[0] : "";
   }
-  // B 站官方播放器模板，BV 号作为变量；全程 https 避免混合内容
+  // B 站官方站内播放器：站内嵌播，支持进度拖动、暂停/开始、全屏
   function bilibiliEmbed(bvid) {
     return `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bvid)}&page=1&high_quality=1&danmaku=0&autoplay=0`;
   }
@@ -135,19 +135,12 @@
 
   /* ===== 内容页（人物 / 故事 / 传播） ===== */
   function videoHTML(it) {
-    const bvid = parseBvid(it.bvid) || (it.embed ? parseBvid(it.embed) : "");
+    const bvid = parseBvid(it.bvid);
     if (bvid) {
       return `<iframe src="${esc(bilibiliEmbed(bvid))}" title="${esc(it.title)}" scrolling="no" border="0" frameborder="no" framespacing="0" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen="true"></iframe>`;
     }
-    if (it.embed) {
-      return `<iframe src="${esc(it.embed)}" title="${esc(it.title)}" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>`;
-    }
-    if (it.video) {
-      const poster = it.cover ? ` poster="${esc(it.cover)}"` : "";
-      return `<video controls playsinline preload="metadata"${poster}><source src="${esc(it.video)}" type="video/mp4">浏览器不支持播放，请下载观看。</video>`;
-    }
     return `<div class="player-placeholder"><div class="play-ring">▶</div>
-      <h4>视频待登记</h4><p>管理员在后台填写 B 站 BV 号后即可播放</p></div>`;
+      <h4>视频待登记</h4><p>管理员在后台填写 B 站 BV 号后即可站内播放</p></div>`;
   }
 
   function deckHTML(it) {
@@ -164,30 +157,16 @@
     return `<a class="btn btn-ghost btn-sm" href="${esc(src)}" download>↓ ${esc(label)}</a>`;
   }
 
-  function externalBtn(label, href) {
-    return `<a class="btn btn-ghost btn-sm" href="${esc(href)}" target="_blank" rel="noopener noreferrer">↗ ${esc(label)}</a>`;
-  }
-
   function renderDetail(id) {
     const it = itemOf(id);
     if (!it) { renderNotFound(); return; }
     const c = colOf(it.column);
     highlightNav(it.column);
-    const bvid = parseBvid(it.bvid) || (it.embed ? parseBvid(it.embed) : "");
-    const videoSrc = it.download || it.video;
     const deckSrc = it.deckDownload || it.deck;
     const canShare = it.column !== "yanyi";
+    const bvid = parseBvid(it.bvid);
 
     const downloadActions = [];
-    if (it.column === "renwu" || it.column === "gushi" || it.column === "chuanbo") {
-      if (bvid) {
-        downloadActions.push(externalBtn("在 B 站观看", `https://www.bilibili.com/video/${bvid}`));
-      } else if (videoSrc) {
-        downloadActions.push(downloadBtn("下载视频", videoSrc));
-      } else {
-        downloadActions.push('<button class="btn btn-outline btn-sm" type="button" disabled>视频待登记</button>');
-      }
-    }
     if (it.column === "chuanbo") {
       downloadActions.push(downloadBtn("下载 PPT / PDF", deckSrc));
     }
@@ -260,25 +239,66 @@
     $("app").innerHTML = `<section class="page"><div class="container"><div class="empty-state">内容不存在或已删除。<br><a href="#/" class="btn btn-primary btn-sm" style="margin-top:14px">返回首页</a></div></div></section>`;
   }
 
-  /* ===== 评论、回复、删除（本机存储演示） ===== */
+  /* ===== 评论、回复、删除（Cloudflare D1 持久化，未绑定时降级本机缓存） ===== */
   const commentKey = (id) => `hongsz-comments-${id}`;
+  const API_COMMENTS = "/api/comments";
   function readComments(id) {
     try { return JSON.parse(localStorage.getItem(commentKey(id)) || "[]"); } catch (_) { return []; }
   }
   function writeComments(id, list) {
     try { localStorage.setItem(commentKey(id), JSON.stringify(list)); } catch (_) {}
   }
+  async function apiComments(id) {
+    try {
+      const res = await fetch(`${API_COMMENTS}?itemId=${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("接口不可用");
+      const json = await res.json();
+      return { list: Array.isArray(json.comments) ? json.comments : [], cloud: true };
+    } catch (_) {
+      return { list: readComments(id), cloud: false };
+    }
+  }
+  async function postComment(id, payload, cloud) {
+    if (cloud) {
+      try {
+        const res = await fetch(API_COMMENTS, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(Object.assign({ itemId: id }, payload))
+        });
+        if (res.ok) return;
+      } catch (_) {}
+    }
+    const next = readComments(id);
+    next.unshift({
+      id: "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      author: payload.author || "访客",
+      text: payload.text,
+      time: new Date().toLocaleString("zh-CN"),
+      replyTo: payload.replyTo || ""
+    });
+    writeComments(id, next);
+  }
+  async function delComment(id, cid, cloud) {
+    if (cloud) {
+      try {
+        const res = await fetch(`${API_COMMENTS}?id=${encodeURIComponent(cid)}`, { method: "DELETE" });
+        if (res.ok) return;
+      } catch (_) {}
+    }
+    writeComments(id, readComments(id).filter((c) => c.id !== cid));
+  }
   function commentHTML(id) {
-    const list = readComments(id);
     return `<form class="comment-form" data-comment-form>
         <textarea name="text" placeholder="写下你的评论…" required maxlength="500"></textarea>
         <div class="comment-form-row"><button class="btn btn-primary btn-sm" type="submit">发表评论</button></div>
       </form>
-      <div class="comment-list" data-comment-list></div>
-      <p class="modal-tip" style="text-align:left;margin-top:12px">评论保存在当前浏览器，跨设备同步需接入数据库。</p>`;
+      <div class="comment-list" data-comment-list><p style="font-size:13px;color:var(--text-3)">正在加载评论…</p></div>
+      <p class="modal-tip" data-comment-tip style="text-align:left;margin-top:12px">正在连接评论数据库…</p>`;
   }
-  function renderCommentList(root, id, list) {
+  function renderCommentList(root, list) {
     const box = root.querySelector("[data-comment-list]");
+    if (!box) return;
     if (!list.length) { box.innerHTML = '<p style="font-size:13px;color:var(--text-3)">还没有评论，来说第一句吧。</p>'; return; }
     box.innerHTML = list.map((c) => `
       <div class="comment-item${c.replyTo ? " reply" : ""}" data-id="${esc(c.id)}">
@@ -296,38 +316,63 @@
   }
   function bindComments(id) {
     const root = $("app");
-    const list = readComments(id);
-    renderCommentList(root, id, list);
-    const form = root.querySelector("[data-comment-form]");
-    if (form) form.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const ta = form.querySelector("textarea");
-      const text = ta.value.trim();
-      if (!text) return;
-      list.unshift({ id: "c" + Date.now(), author: "访客", text, time: new Date().toLocaleString("zh-CN"), replyTo: "" });
-      writeComments(id, list);
-      ta.value = "";
-      renderCommentList(root, id, list);
-    });
-    root.querySelectorAll("[data-reply]").forEach((btn) => btn.addEventListener("click", () => {
-      const f = root.querySelector(`[data-reply-form="${btn.dataset.reply}"]`);
-      if (f) { f.classList.toggle("open"); f.querySelector("input").focus(); }
-    }));
-    root.querySelectorAll("[data-reply-form]").forEach((f) => f.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const input = f.querySelector("input");
-      const text = input.value.trim();
-      if (!text) return;
-      const parent = list.find((c) => c.id === f.dataset.replyForm);
-      list.unshift({ id: "c" + Date.now(), author: "访客", text, time: new Date().toLocaleString("zh-CN"), replyTo: parent ? (parent.author || "访客") : "" });
-      writeComments(id, list);
-      renderCommentList(root, id, list);
-    }));
-    root.querySelectorAll("[data-del]").forEach((btn) => btn.addEventListener("click", () => {
-      const next = readComments(id).filter((c) => c.id !== btn.dataset.del);
-      writeComments(id, next);
-      renderCommentList(root, id, next);
-    }));
+    let cloud = false;
+    let list = [];
+    const tip = root.querySelector("[data-comment-tip]");
+
+    const refresh = async () => {
+      const r = await apiComments(id);
+      cloud = r.cloud;
+      list = r.list;
+      renderCommentList(root, list);
+      if (tip) tip.textContent = cloud
+        ? "评论保存在云端数据库，所有设备可见。"
+        : "云端数据库未启用，当前评论仅保存在本机浏览器；在 Cloudflare 绑定 D1 后重新部署即可云端保存。";
+    };
+
+    root.onsubmit = async (e) => {
+      const form = e.target;
+      if (form.matches("[data-comment-form]")) {
+        e.preventDefault();
+        const ta = form.querySelector("textarea");
+        const text = ta.value.trim();
+        if (!text) return;
+        await postComment(id, { text, author: "访客" }, cloud);
+        ta.value = "";
+        await refresh();
+      } else if (form.matches("[data-reply-form]")) {
+        e.preventDefault();
+        const input = form.querySelector("input");
+        const text = input.value.trim();
+        if (!text) return;
+        const parent = list.find((c) => c.id === form.dataset.replyForm);
+        await postComment(id, {
+          text,
+          author: "访客",
+          replyTo: parent ? (parent.author || "访客") : "",
+          parentId: form.dataset.replyForm
+        }, cloud);
+        input.value = "";
+        await refresh();
+      }
+    };
+
+    root.onclick = async (e) => {
+      const rbtn = e.target.closest("[data-reply]");
+      if (rbtn) {
+        const f = root.querySelector(`[data-reply-form="${rbtn.dataset.reply}"]`);
+        if (f) { f.classList.toggle("open"); f.querySelector("input").focus(); }
+        return;
+      }
+      const dbtn = e.target.closest("[data-del]");
+      if (dbtn) {
+        if (!confirm("确定删除这条评论？")) return;
+        await delComment(id, dbtn.dataset.del, cloud);
+        await refresh();
+      }
+    };
+
+    refresh();
   }
 
   /* ===== 路由 ===== */

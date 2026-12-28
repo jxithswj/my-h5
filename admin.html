@@ -47,7 +47,7 @@
       <section class="admin-intro">
         <p class="eyebrow">ADMIN / 专栏内容发布</p>
         <h1>改内容，不用改代码</h1>
-        <p>在这里增删四大专栏内容，所有展示字段均为必填项。视频一律投 B 站，后台只需填 BV 号；封面放 <code>assets/img/cover/</code>，课件与故事本 PDF 放 <code>assets/ppt/</code>。点「保存到 GitHub 并发布」写回 <code>assets/js/data.js</code>，Cloudflare 自动更新线上页面。</p>
+        <p>在这里增删四大专栏内容，所有展示字段均为必填项。封面图、Logo、背景图、课件与故事本 PDF 可点字段旁的「↑ 上传」直接从本机传到仓库；<strong>视频只需填写 B 站 BV 号或视频链接</strong>，站内嵌入播放，可拖动进度、暂停与全屏，不跳外站。点「保存到 GitHub 并发布」写回 <code>assets/js/data.js</code>，Cloudflare 自动更新线上页面。</p>
       </section>
 
       <!-- GitHub 连接 -->
@@ -57,10 +57,10 @@
           <span class="pill" id="ghStatus">未配置</span>
         </div>
         <div class="form-grid">
-          <label class="field"><span>用户名（owner）</span><input id="ghOwner" type="text" placeholder="例如 jxithswj" autocomplete="off"></label>
-          <label class="field"><span>仓库名（repo）</span><input id="ghRepo" type="text" placeholder="例如 my-h5" autocomplete="off"></label>
-          <label class="field"><span>分支</span><input id="ghBranch" type="text" value="main"></label>
-          <label class="field"><span>配置文件路径</span><input id="ghPath" type="text" value="assets/js/data.js"></label>
+          <label class="field"><span>用户名（owner）</span><input id="ghOwner" type="text" value="jxithswj" readonly></label>
+          <label class="field"><span>仓库名（repo）</span><input id="ghRepo" type="text" value="my-h5" readonly></label>
+          <label class="field"><span>分支</span><input id="ghBranch" type="text" value="main" readonly></label>
+          <label class="field"><span>配置文件路径</span><input id="ghPath" type="text" value="assets/js/data.js" readonly></label>
         </div>
         <label class="field field-full"><span>Personal Access Token（勾选该仓库 Contents 读写权限）</span>
           <input id="ghToken" type="password" placeholder="ghp_... 或 github_pat_..." autocomplete="off">
@@ -108,7 +108,7 @@
       <div class="btn-row">
         <button class="btn btn-ghost btn-sm" id="btnImport" type="button">导入 data.js</button>
         <button class="btn btn-ghost btn-sm" id="btnExport" type="button">导出 data.js</button>
-        <button class="btn btn-ghost btn-sm" id="btnReset" type="button">恢复示例</button>
+        <button class="btn btn-ghost btn-sm" id="btnReset" type="button">恢复默认</button>
         <button class="btn btn-primary btn-sm" id="btnSaveGithubBar" type="button">保存到 GitHub</button>
       </div>
       <input type="file" id="fileImport" accept=".js,.json" hidden>

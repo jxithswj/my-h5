@@ -51,6 +51,16 @@ window.SITE_DATA = {
       "embed": "",
       "duration": "05:00",
       "date": "2026.12"
+    },
+    {
+      "id": "gs-my7a7mka",
+      "column": "gushi",
+      "title": "冰雪里的战旗——长津湖战役小潘的故事",
+      "cover": "assets/img/cover/gs-my7a7mka-my7a98l5.png",
+      "intro": "冰雪里的战旗——长津湖战役小潘的故事。本项目由江西科技学院红声无界社团出品。",
+      "date": "2026-12",
+      "bvid": "BV1gf2EzBEhU",
+      "duration": "10:00"
     }
   ]
 };
